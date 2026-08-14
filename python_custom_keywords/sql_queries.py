@@ -1,0 +1,2 @@
+select_all_data_from_automation_results_table="SELECT * FROM automation.test_results_python"
+select_testrail_case_id_by_test_name_from_testrail_table="SELECT testcase_id FROM automation.testrail_python_mapping where testcase_title_robot='testname';"

@@ -1,0 +1,99 @@
+name: BAU Automation Pstamp Test cases Report
+# on:
+#   schedule:
+#     - cron: "30 1 * * 6-6"  # 7:45 AM IST
+  workflow_dispatch:
+  
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  ensite-automation-report:
+    name: BAU Automation Pstamp Test cases Report
+    runs-on: ubuntu-latest
+    continue-on-error: false
+    env:
+      IS_CI: "True"
+      SLACK_TITLE: "BAU Automation Weekly Pstamp Test cases Report"   # ⭐ ADD THIS LINE
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.9
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.9'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install robotframework-pabot
+
+      - name: Run Robot Framework Tests (2 parallel processes)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb
+          set +e
+          mkdir -p report
+          export DISPLAY=:99
+          xvfb-run --server-args="-screen 0 1920x1080x24" \
+            pabot --processes 2 --include PStamp \
+              --variable IS_CI:${IS_CI} \
+              --output output.xml \
+              --report report/report.html \
+              --log report/log.html tests/
+
+      - name: Upload Robot Report Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: robot-report
+          path: report/
+
+      - name: Copy HTML Report to daily_reports folder
+        run: |
+          mkdir -p daily_reports
+          DATE=$(date +"%d-%B-%Y")
+          cp report/report.html daily_reports/${DATE}.html
+
+      - name: Commit and Push Daily Report to GitHub
+        run: |
+          git config user.name "Shubham Tyagi"
+          git config user.email "shubhamtyagi@wattmonk.com"
+          git stash --include-untracked
+          git pull --rebase origin master
+          git stash pop || echo "No stash to pop"
+          git add daily_reports/
+          git commit -m "Daily report for $(date +"%d-%B-%Y")" || echo "Nothing to commit"
+          git push origin HEAD:master
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install GitHub CLI + jq
+        if: always()
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gh jq
+
+      - name: Fetch Artifact ID by Name and Set URL
+        if: always()
+        id: get-artifact-url
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "Fetching artifact ID for robot-report"
+          gh api repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts > artifacts.json
+          ART_ID=$(cat artifacts.json | jq -r '.artifacts[] | select(.name == "robot-report") | .id')
+          echo "ARTIFACT_URL=https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts/${ART_ID}" >> $GITHUB_ENV
+
+      - name: Send Slack Notification
+        if: always()
+        env:
+          SLACK_WEBHOOK: ${{ secrets.SLACK_WEBHOOK }}
+          ARTIFACT_URL: ${{ env.ARTIFACT_URL }}
+        run: |
+          python -c "import os; from python_custom_keywords.slack_notify import SlackNotify; \
+          SlackNotify().send_slack_report(output_xml_path='output.xml', include_summary=True, include_link=os.getenv('ARTIFACT_URL'))"
